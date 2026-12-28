@@ -1,4 +1,4 @@
-/* Shotdesk — shared by the offline editor and the batch command. No I/O. */
+/* KomaBeat — shared by the offline editor and the batch command. No I/O. */
 'use strict';
 const Shotdesk = (() => {
   const format = 'shotdesk/1', maxBytes = 12 * 1024 * 1024, maxCuts = 2500;
@@ -101,7 +101,7 @@ const Shotdesk = (() => {
     return {id:key,name,seconds,first,look,target,beats,...(shotCamera?{shotCamera}:{}),archived:raw.archived};
   }
   function profile(p) {
-    check(p && p.format===format,'Shotdesk 1 のプロジェクトを選んでください。');
+    check(p && p.format===format,'KomaBeat のプロジェクト（shotdesk/1）を選んでください。');
     let handoff;
     if(p.handoff!=null) {
       const {keeper,tags}=p.handoff;

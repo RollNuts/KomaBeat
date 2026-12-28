@@ -32,12 +32,13 @@ async function main(argv) {
   if (argv[0]==='--help'||!argv.length) {
     console.log('node batch.cjs check <project.json> [--since index.json]\n'+
       'node batch.cjs build <project.json> <new-folder> [--since index.json]\n'+
+      'node batch.cjs timeline <project.json> <new.json>\n'+
       'node batch.cjs bundle <project.json> <new.html>\n'+
       'node batch.cjs add <project.json> <cuts.tsv> <new.json>\nnode batch.cjs blank <new.html>');
     return;
   }
   const record={}, args=argv.slice(), mode=args.shift(), input=args.shift();
-  K.check(input&&['check','build','blank','bundle','add'].includes(mode),'--help でコマンドを確認してください。');
+  K.check(input&&['check','build','blank','bundle','add','timeline'].includes(mode),'--help でコマンドを確認してください。');
   const write=(file,data)=>fs.writeFileSync(file,data,{flag:'wx',mode:0o600});
   if(mode==='blank'){
     K.check(!args.length&&/\.html$/i.test(input),'新しいHTMLファイルを指定してください。');
@@ -57,7 +58,7 @@ async function main(argv) {
   K.check(mode==='check'||(dest&&!fs.existsSync(dest)),'保存先は新しい名前を指定してください。');
   let previous;
   if(args.length) {
-    K.check(mode!=='bundle'&&args.length===2&&args[0]==='--since','--since index.json を指定してください。');
+    K.check(mode!=='bundle'&&mode!=='timeline'&&args.length===2&&args[0]==='--since','--since index.json を指定してください。');
     previous=fromJson(args[1]);
     K.delta([],previous);
   }
@@ -94,9 +95,38 @@ async function main(argv) {
   const {changed,removed,snapshot,counts}=K.delta(states,previous);
   Object.assign(record,{cuts:p.cuts.length,changed:changed.length,removed:removed.length,
     videoTexts:ready.length,counts,generated:0,requests:0});
+  if(mode==='timeline'){
+    K.check(/\.json$/i.test(dest),'新しい編集表に .json を付けてください。');
+    // Never export a partial edit because a start frame went missing.
+    const active=p.cuts.filter(c=>!c.archived);
+    K.check(active.length>=1 && active.length<=48,'編集中のカットを1〜48件にしてください。');
+    const valid=new Set(ready), markers=new Set(), clips=[], cues=[];
+    let elapsed=0, offset=0;
+    for(const c of active){
+      K.check(valid.has(c.id),c.id+' の承認と開始画の再照合が必要です。');
+      elapsed+=c.seconds;
+      const end=Math.round(elapsed*24), frames=end-offset;
+      K.check(frames>=1,c.id+' が1コマ未満です。');
+      K.check(end<=24*180,'編集表は180秒以内です。');
+      clips.push({id:c.id,file:'clips/'+c.id+'.mp4',frames,camera:[]});
+      markers.add(offset);
+      for(const row of c.beats.split('\n')){
+        const i=row.indexOf(' ');
+        const at=Math.max(offset,Math.min(end-1,Math.round((elapsed-c.seconds+Number(row.slice(0,i)))*24)));
+        cues.push({at,note:row.slice(i+1)});
+        markers.add(at);
+      }
+      offset=end;
+    }
+    K.check(cues.length<=2000,'編集表に入れる動作は2,000件以内にしてください。');
+    const timeline={format:'komabeat/1',name:p.title,fps:24,clips,markers:[...markers],cues,
+      plates:[],fx:[],audio:[]};
+    write(dest,serialize(timeline));
+    Object.assign(record,{active:active.length,frames:offset,audio:0});
+  }
   if(mode==='build'){
     // Complete all input checks before creating output. Never update an existing directory.
-    const root=path.resolve(dest),parent=path.dirname(root),tmp=fs.mkdtempSync(path.join(parent,'.shotdesk-'));
+    const root=path.resolve(dest),parent=path.dirname(root),tmp=fs.mkdtempSync(path.join(parent,'.komabeat-'));
     const wanted=new Set(changed);
     try {
       for(let i=0;i<p.cuts.length;i++){
@@ -115,7 +145,7 @@ async function main(argv) {
   console.log(JSON.stringify(record));
 }
 if(require.main===module) main(process.argv.slice(2)).catch(err=>{
-  console.error('Shotdesk　'+(err.code?'入出力を確認してください（'+err.code+'）':err instanceof SyntaxError?'JSONを確認してください。':err.message));
+  console.error('KomaBeat　'+(err.code?'入出力を確認してください（'+err.code+'）':err instanceof SyntaxError?'JSONを確認してください。':err.message));
   process.exitCode=1;
 });
 module.exports={main,html};

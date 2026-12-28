@@ -116,7 +116,7 @@ async function main(args){
   console.log(JSON.stringify(await review(args[0],args[1],args[2],Number(args[3]),args[4],args.length>5?Number(args[6]):undefined)));
 }
 if(require.main===module) main(process.argv.slice(2)).catch(e=>{
-  console.error('Shotdesk　'+(e.code?'ファイルを確認してください（'+e.code+'）':e instanceof SyntaxError?'JSONを確認してください。':e.message));
+  console.error('KomaBeat　'+(e.code?'ファイルを確認してください（'+e.code+'）':e instanceof SyntaxError?'JSONを確認してください。':e.message));
   process.exitCode=1;
 });
 module.exports={plan,frames,review};

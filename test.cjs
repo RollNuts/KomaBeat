@@ -177,9 +177,23 @@ async function editor(view) {
   const select=async(id,file)=>$(id).onchange({target:{files:[file],value:'local'}});
   const fill=(id,value)=>{$(id).value=value;$(id).oninput();};
   const mark=()=>{for(const id of ['looksOk','startOk','roleOk']){$(id).checked=true;$(id).onchange();}};
+  // A finite number of event-loop turns is not a deadline for WebCrypto.
+  // Resolve on the actual state transition, even on busy render workers.
+  const waiters=new Set();
+  const badge=$('badge');
+  badge.dataset=new Proxy(badge.dataset,{set(obj,k,v){
+    obj[k]=v;
+    if(k==='state')for(const notify of waiters)notify(v);
+    return true;
+  }});
   const status=async expected=>{
-    for(let i=0;i<300&&$('badge').dataset.state!==expected;i++)await new Promise(r=>setImmediate(r));
-    assert.equal($('badge').dataset.state,expected,$('help').textContent);
+    if(badge.dataset.state!==expected)await new Promise(resolve=>{
+      const finish=()=>{clearTimeout(timer);waiters.delete(onState);resolve();};
+      const onState=value=>{if(value===expected)finish();};
+      const timer=setTimeout(finish,5000);
+      waiters.add(onState);
+    });
+    assert.equal(badge.dataset.state,expected,$('help').textContent);
   };
   return {$,downloads,select,fill,mark,status};
 }
@@ -347,4 +361,41 @@ test('連番の抜粋　選んだ画像だけを読み、元のファイルと�
   assert.ok(!fs.existsSync(path.join(root,'bad')));
   put('seq/6.png',png(14));put('refs/'+p.refs[1].file,png(9));
   await assert.rejects(run('wrong'));assert.ok(!fs.existsSync(path.join(root,'wrong')));
+});
+
+test('KomaBeat の編集表は登録中の承認済みカットを順に出力し、終端を尺内に保つ',async t=>{
+  const d=workspace(t),{p,frame}=await fixture();
+  fs.mkdirSync(path.join(d,'refs'));
+  fs.mkdirSync(path.join(d,'first'));
+  p.refs.forEach((r,i)=>fs.writeFileSync(path.join(d,'refs',r.file),png(i)));
+  fs.writeFileSync(path.join(d,'first',frame.file),png(2));
+  const cmd=()=>cli(d,'timeline','p.json','edit.json');
+  const save=()=>fs.writeFileSync(path.join(d,'p.json'),JSON.stringify(p));
+  p.cuts=Array.from({length:4},(_,i)=>({...p.cuts[0],id:'C'+i,archived:i===2,
+    seconds:1.14,beats:'0.50 足音\n1.14 停止'}));
+  save();
+  assert.notEqual(cmd().status,0);
+  for(const c of p.cuts)if(!c.archived)c.approval=await K.approve(p,c,frame);
+  save();
+  const res=cmd();
+  assert.equal(res.status,0,res.stderr);
+  const edit=JSON.parse(fs.readFileSync(path.join(d,'edit.json')));
+  assert.equal(edit.format,'komabeat/1');
+  assert.deepEqual(edit.clips.map(c=>c.file),['clips/C0.mp4','clips/C1.mp4','clips/C3.mp4']);
+  assert.equal(edit.clips.reduce((a,c)=>a+c.frames,0),Math.round(1.14*3*24));
+  assert.equal(edit.cues[1].at,26);
+  assert.equal(edit.cues.at(-1).at,81);
+  assert.equal(edit.cues.at(-1).note,'停止');
+  assert.notEqual(cmd().status,0);
+  fs.unlinkSync(path.join(d,'edit.json'));
+  fs.writeFileSync(path.join(d,'first',frame.file),png(4));
+  assert.notEqual(cmd().status,0);
+  p.cuts.forEach(c=>c.archived=true); save();
+  assert.notEqual(cmd().status,0);
+  assert.equal(fs.existsSync(path.join(d,'edit.json')),false);
+});
+test('汎用版の画面はKomaBeat、既存の保存形式は維持する',()=>{
+  assert.match(html(),/<title>KomaBeat/);
+  assert.ok(html().includes('KomaBeat-private.html'));
+  assert.equal(K.format,'shotdesk/1');
 });
