@@ -1,26 +1,59 @@
 # KomaBeat　映像編集室
 
-**絵コンテから縦動画の試写、カメラと音の調整、MP4の書き出しまで。** 既存の Shotdesk を拡張しました。保存形式 `shotdesk/1` は引き続き読み込めます。
+**撮影前の配置図から、動作と音を合わせた縦動画の仕上げまで。** PythonとFFmpegの動くクラウド作業領域で、画面を開かず編集できます。任意で、音量・定位・カメラ・光と影・色を調整できる試写HTMLを作れます。
 
-- **映像を編集する**　Python 3.9以降と FFmpeg / ffprobe の実行環境があれば、映像・音・編集表を同じクラウド作業領域に置いて処理できます。PCや常駐サーバーは不要です。[編集の手順と書式](docs/render.md)
-- **試写する**　書き出し先に `review.html` と映像、波形、コマ一覧、技術検査の結果がそろいます。音量・定位・タイミング・カメラ・光と影・色を調整し、編集表を保存して再度書き出せます。
-- **絵コンテを作る**　同梱の `KomaBeat.html` は単独でも開けます。既存の2枚の原画と開始画の照合、承認記録、差分出力の手順は下記を参照してください。
-- **既存のツールから呼び出す**　編集用の JSON とコマンドラインで処理できます。アカウント登録、動画生成、ネット通信、自動投稿、予約機能はありません。素材、FFmpeg、クラウドの実行枠は別途用意します。
+[制作手順](docs/muse.md)　·　[ロケーションとカメラ](docs/location.md)　·　[編集表の書式](docs/render.md)　·　[音と仕上げ](docs/finishing.md)　·　[GPTでの保守](docs/maintenance.md)
+
+## 最初の4秒を作る
+
+Python 3.9以降、FFmpeg、ffprobeを用意します。下記は素材不要の動作確認です。検査音としてノイズが入るので、小さな音量から再生してください。
 
 ```sh
-python3 render/edit.py --check --out probe01
-python3 render/edit.py work/edit.json --validate
-python3 render/edit.py work/edit.json --draft --out review01
-python3 render/edit.py work/edit.json --hd --out master01
+python3 render/doctor.py --out ../probe
+python3 examples/demo.py --out ../demo
+python3 render/location.py ../demo/set.json ../demo/route.json --out ../map
+python3 render/sync.py ../demo/edit.json ../demo/events.json --out ../demo/aligned.json
+python3 render/edit.py ../demo/aligned.json --draft --portable --monitor --out ../preview
 ```
 
+`../map/floor.svg` が配置図、`../preview/review.html` が試写室です。ブラウザがないときも `sheet.jpg`、`report.json`、`draft.mp4` で確認できます。素材や試写が混ざらないように出力は毎回新しいディレクトリに作ります。
+
+| 工程 | 機能 |
+| --- | --- |
+| 撮影前 | 部屋・目印・カメラ・動線を記録。カットつなぎの位置飛びと進行方向を確認 |
+| 制作 | 1曲の拍を調べて分割用のWAVと撮影表を作成。見本と実写の周辺を比較。単色スタジオの背景を合成 |
+| 編集 | 24 fpsの時間軸で最大48カット、180秒。クロップ、速度、コマ単位の画角、透過素材、色、音の先行補正とダッキング |
+| 試写 | 変更音と画角を簡易確認、波形、コマ送り、取り消し、編集表保存。カット単位で再利用できるキャッシュ |
+| 仕上げ | 720×1280、1080×1920のMP4。30、48、60、120、240 fpsへのカット別補間。高fps版は再編集用 |
+| 運用 | 投稿前の確認票、媒体別の文案と表紙、24時間・7日後のCSV集計。利用者が取得した実績を使用 |
+
+## 作品に使う
+
+撮影済みのクリップと音源があれば、[最小の編集表](docs/render.md) から始められます。Museなどの外部ツールからはコマンドとJSONで呼び出します。公開アカウントや個人のPC、常駐サーバーは必要ありません。
+
+```sh
+python3 render/edit.py ../work/edit.json --validate
+python3 render/edit.py ../work/edit.json --draft --cache ../cache --out ../review01
+python3 render/edit.py ../work/edit.json --hd --out ../master01
+```
+
+**技術検査は、見た目や権利に対する承認とは別です。** 表情や手足の破綻、音と接地、空間のつながりは実際のコマで確認してください。120・240 fpsは補間映像です。SNS向けの受け渡しは60 fps以下に絞っています。
+
+## 公開範囲とライセンス
+
+[MIT](LICENSE)で配布する汎用ツールです。作品のキャラクター、原画、映像、音声、未公開の制作資料や第三者のモデルは含みません。利用者が読み込む素材の権利は各権利者に帰属し、このツールのライセンスから素材の利用許諾は発生しません。
+
+通信、認証、素材生成サービスの呼び出し、自動投稿、予約、課金処理はありません。制作費と外部サービスの利用条件は各自の環境で確認してください。開発テストには Node.js 22以降を追加し、`python3 verify.py` を実行します。
+
 ## 絵コンテと開始画
+
+既存の Shotdesk を拡張しています。`shotdesk/1` は引き続き読み込めます。`KomaBeat.html` は素材を含まない絵コンテ用の単体ファイルです。
 
 同じ人物を何度も描く映像向けの、オフラインの絵コンテ・検品ツールです。元絵の版と人物設定を一度登録し、カットごとに変わる指定を表から取り込みます。前の一覧と比べて、変わった分だけ文書にできます。
 
 この絵コンテ機能は、外部サービスへの接続、投稿、課金は行いません。人物の似方や動きは人が見て判断します。承認は手元の検品記録です。送信、予算、公開の許可は含みません。
 
-## 最初の1本
+### 絵コンテを始める
 
 配布用フォルダの **KomaBeat.html** をPCのブラウザで開きます。通信もインストールも不要です。ソースから作る場合は下の「HTMLを作る」を参照してください。 `page.html` は組み立て用のひな形です。
 

@@ -7,15 +7,17 @@ import json
 import math
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
 from fractions import Fraction
 from pathlib import Path
 
+from cache import ShotCache
 from common import FPS, RATE, ff, integer, media, num, probe, require, run, sec
 from plan import validate
-from review import write_review
+from review import monitor_files, write_review
 from video import segment
 
 
@@ -85,18 +87,20 @@ def audio(plan, n, path):
     )
 
 
-def inspect(path, n, w, h):
+def inspect(path, n, w, h, fps=FPS):
     data = probe(path, True)
     v = data["video"]
     a = data["audio"]
     frames = int(v.get("nb_read_frames", 0))
     av = round((float(a["duration"]) - float(v["duration"])) * 1000, 3)
+    offset = round((float(a.get("start_time", 0)) - float(v.get("start_time", 0))) * 1000, 3)
+    require(abs(offset) <= 42, "音声と映像の開始時刻にずれがあります。")
     require(
-        frames == n and Fraction(v["avg_frame_rate"]) == 24 and Fraction(v["r_frame_rate"]) == 24,
+        frames == n and Fraction(v["avg_frame_rate"]) == fps and Fraction(v["r_frame_rate"]) == fps,
         "フレーム数またはfpsの検査に失敗しました。",
     )
     require(
-        abs(av) <= 42 and abs(float(v["duration"]) - n / 24) < 0.001, "音声と映像の尺が一致しません。"
+        abs(av) <= 42 and abs(float(v["duration"]) - n / fps) < 0.001, "音声と映像の尺が一致しません。"
     )
     require((v["width"], v["height"]) == (w, h), "画面サイズが正しくありません。")
     require(
@@ -141,12 +145,15 @@ def inspect(path, n, w, h):
         technical_status="review" if warn else "pass",
         warning=warn,
         frames=frames,
-        duration_s=round(n / FPS, 5),
-        fps=24,
+        duration_s=round(n / fps, 5),
+        fps=fps,
         size=[v["width"], v["height"]],
         video="H.264",
+        video_bps=int(v.get("bit_rate", 0)),
+        audio_bps=int(a.get("bit_rate", 0)),
         audio="AAC stereo 48000",
         audio_minus_video_ms=av,
+        audio_start_minus_video_ms=offset,
         integrated_lufs=lufs,
         true_peak_dbtp=peak,
     )
@@ -154,6 +161,7 @@ def inspect(path, n, w, h):
 
 def contact(path, marks, dest):
     count = len(marks)
+    require(count and all(0 <= m for m in marks), "一覧コマを確認してください。")
     m = min(4, count)
     rows = math.ceil(count / m)
     choose = "+".join(f"eq(n,{i})" for i in marks)
@@ -217,7 +225,16 @@ def main():
     parser.add_argument("--draft", action="store_true", help="確認用 360×640")
     parser.add_argument("--check", action="store_true", help="1秒の環境テストだけ実行")
     parser.add_argument("--validate", action="store_true", help="素材と編集表だけ検査")
+    parser.add_argument(
+        "--monitor", action="store_true", help="調整中の音を試聴できる非公開HTML。使用音源を内蔵します。"
+    )
+    parser.add_argument(
+        "--portable", action="store_true", help="試写用の映像をHTMLに内蔵します（96MiB以内・非公開）。"
+    )
     parser.add_argument("--hd", action="store_true", help="本番用 1080×1920")
+    parser.add_argument(
+        "--cache", type=Path, help="オンデマンドで映像カットを再利用する、作品別の非公開ディレクトリ"
+    )
     args = parser.parse_args()
     require(not (args.draft and args.hd), "--hd と --draft は併用できません。")
     w, h = (1080, 1920) if args.hd else ((360, 640) if args.draft else (720, 1280))
@@ -249,6 +266,7 @@ def main():
         )
     if len(marks) > 20:
         marks = [marks[round(i * (len(marks) - 1) / 19)] for i in range(20)]
+    cache = ShotCache(args.cache) if args.cache else None
     with tempfile.TemporaryDirectory(prefix="work-", dir=dest) as tmp:
         work = Path(tmp)
         cat = []
@@ -258,7 +276,11 @@ def main():
             if count <= 0:
                 break
             name = f"part-{i:03}.mp4"
-            ncues = segment(c, count, data, work / name, w, h)
+            ncues, hit = (
+                cache.render(c, count, data, work / name, w, h)
+                if cache
+                else (segment(c, count, data, work / name, w, h), False)
+            )
             cat.extend([f"file {name}", f"duration {sec(count)}"])
             cuts.append(
                 dict(
@@ -267,9 +289,10 @@ def main():
                     start=c["_start"],
                     frames=count,
                     overlays=ncues,
+                    cache_hit=hit,
                 )
             )
-            print(f"  {i + 1}　{c['file']}  {count}f  VFX {ncues}", flush=True)
+            print(f"  {i + 1}　{c['file']}  {count}f  VFX {ncues} {'cached' if hit else ''}", flush=True)
         (work / "list.txt").write_text("\n".join(cat) + "\n", encoding="utf-8")
         audio(data, n, work / "mix.wav")
         temp = work / "verify.mp4"
@@ -293,7 +316,7 @@ def main():
             "-c:a",
             "aac",
             "-b:a",
-            "192k",
+            "124k",
             "-ar",
             "48000",
             "-movflags",
@@ -302,6 +325,9 @@ def main():
         )
         report = inspect(temp, n, w, h)
         report.update(
+            purpose="draft" if args.draft or args.limit is not None else "delivery_candidate",
+            interpolated=False,
+            original_fps=FPS,
             stage="draft" if args.draft or args.limit is not None else "master",
             cuts=cuts,
             sheet_frames=marks,
@@ -316,7 +342,8 @@ def main():
         (dest / "report.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
-        write_review(dest, report, source, work / "mix.wav")
+        preview = monitor_files(data, work, n) if args.monitor else None
+        write_review(dest, report, source, work / "mix.wav", preview, temp if args.portable else None)
         temp.replace(dest / name)
     print(
         f"{dest / name}  {report['technical_status']}  {report['elapsed_s']}s  {report['integrated_lufs']} LUFS  {report['true_peak_dbtp']} dBTP"
@@ -329,5 +356,14 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OverflowError, OSError, ValueError, KeyError, TypeError, IndexError, ZeroDivisionError) as e:
+    except (
+        OverflowError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        ZeroDivisionError,
+        subprocess.SubprocessError,
+    ) as e:
         sys.exit("確認が必要です  " + str(e))

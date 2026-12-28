@@ -5,6 +5,7 @@ import argparse
 import json
 import shutil
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 from common import FPS, VFILES, ff, integer, media, probe, require, run
@@ -19,14 +20,18 @@ def main():
     p.add_argument("--grid", action="store_true", help="透過した位置測定用の目盛りを表示する")
     p.add_argument("--radius", type=int, default=2, help="前後のコマ数。1〜4")
     p.add_argument("--out", type=Path, default=Path("strips"))
+    p.add_argument("--native", action="store_true", help="入力のfpsのコマ番号を使う（24〜240fpsの整数）")
     a = p.parse_args()
     src = a.file.resolve()
     require(src.is_file() and src.suffix.lower() in VFILES, "映像を指定してください。")
     info = probe(src)
-    count = round(float(info["video"].get("duration") or info["duration"]) * FPS)
+    fps = Fraction(info["video"]["avg_frame_rate"]) if a.native else Fraction(FPS)
+    require(1 <= fps <= 240 and fps.denominator == 1, "実フレーム指定は整数fpsの動画に対応しています。")
+    fps = int(fps)
+    count = round(float(info["video"].get("duration") or info["duration"]) * fps)
     r = integer(a.radius, 1, 4, "radius")
     require(
-        0 < count <= 180 * FPS and 0 < len(set(a.at)) <= 16, "180秒以内・16箇所以内で指定してください。"
+        0 < count <= 180 * fps and 0 < len(set(a.at)) <= 16, "180秒以内・16箇所以内で指定してください。"
     )
     for f in a.at:
         integer(f, 0, count - 1, "at")
@@ -42,7 +47,7 @@ def main():
         title = f"f{f:04d}.jpg"
         opts = [
             "setpts=PTS-STARTPTS",
-            "fps=24",
+            f"fps={fps}",
             f"select='between(n,{start},{end})'",
             "scale=720:1280:flags=lanczos:force_original_aspect_ratio=increase:force_divisible_by=2",
             "crop=720:1280",
@@ -62,12 +67,13 @@ def main():
         ff(*media(src), "-an", "-vf", ",".join(opts), "-frames:v", "1", "-q:v", "2", dest / title)
         require((dest / title).exists(), "必要なコマがありません。")
         data.append(
-            dict(target=f, seconds=round(f / FPS, 5), frames=list(range(start, end + 1)), file=title)
+            dict(target=f, seconds=round(f / fps, 5), frames=list(range(start, end + 1)), file=title)
         )
     (dest / "index.json").write_text(
         json.dumps(
             dict(
                 ordered=data,
+                fps=fps,
                 coordinate_space="720 x 1280, before editorial zoom if source is a raw clip",
                 grid_px=[72, 80] if a.grid else None,
             ),
@@ -76,7 +82,7 @@ def main():
         + "\n",
         encoding="utf-8",
     )
-    print(f"{len(data)} strips → {dest}  /  24 fps, 0-based")
+    print(f"{len(data)} strips → {dest}  /  {fps} fps, 0-based")
 
 
 if __name__ == "__main__":

@@ -177,9 +177,23 @@ async function editor(view) {
   const select=async(id,file)=>$(id).onchange({target:{files:[file],value:'local'}});
   const fill=(id,value)=>{$(id).value=value;$(id).oninput();};
   const mark=()=>{for(const id of ['looksOk','startOk','roleOk']){$(id).checked=true;$(id).onchange();}};
+  // A finite number of event-loop turns is not a deadline for WebCrypto.
+  // Resolve on the actual state transition, even on busy render workers.
+  const waiters=new Set();
+  const badge=$('badge');
+  badge.dataset=new Proxy(badge.dataset,{set(obj,k,v){
+    obj[k]=v;
+    if(k==='state')for(const notify of waiters)notify(v);
+    return true;
+  }});
   const status=async expected=>{
-    for(let i=0;i<300&&$('badge').dataset.state!==expected;i++)await new Promise(r=>setImmediate(r));
-    assert.equal($('badge').dataset.state,expected,$('help').textContent);
+    if(badge.dataset.state!==expected)await new Promise(resolve=>{
+      const finish=()=>{clearTimeout(timer);waiters.delete(onState);resolve();};
+      const onState=value=>{if(value===expected)finish();};
+      const timer=setTimeout(finish,5000);
+      waiters.add(onState);
+    });
+    assert.equal(badge.dataset.state,expected,$('help').textContent);
   };
   return {$,downloads,select,fill,mark,status};
 }

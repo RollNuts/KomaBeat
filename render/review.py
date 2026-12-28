@@ -1,12 +1,13 @@
 """Generate a self-contained controller next to the rendered movie. No server."""
 
 import array
+import base64
 import json
 import subprocess
 import sys
 from pathlib import Path
 
-from common import FPS
+from common import FPS, ff, media, require
 
 
 def waveform(path, frames):
@@ -58,9 +59,54 @@ def beatgrid(bpm, offset, n):
     return beats
 
 
-def write_review(dest, report, source, audio):
+def monitor_files(plan, folder, frames, cap=40 * 1024 * 1024):
+    # Explicitly requested private audio proxy. Maintain each original clip's
+    # start time with PCM so there is no encoder priming or new timing offset.
+    needs = {}
+    for track in plan["audio"]:
+        key = track["file"]
+        duration = min(track["_length"], frames / FPS + 5) + track.get("in", 0) / FPS
+        if key not in needs or needs[key][1] < duration:
+            needs[key] = track["_p"], duration
+    require(
+        sum(96_000 * length + 100 for _, length in needs.values()) <= cap,
+        "試聴用の音声が40MiBを超えます。素材を短くするか --monitor を外してください。",
+    )
+    clips = []
+    for i, (name, (path, duration)) in enumerate(needs.items()):
+        dest = folder / f"audition-{i:03d}.wav"
+        ff(
+            *media(path),
+            "-vn",
+            "-map",
+            "0:a:0",
+            "-t",
+            f"{duration:.6f}",
+            "-ac",
+            "2",
+            "-ar",
+            "24000",
+            "-map_metadata",
+            "-1",
+            "-c:a",
+            "pcm_s16le",
+            dest,
+        )
+        clips.append([name, base64.b64encode(dest.read_bytes()).decode("ascii")])
+        dest.unlink()
+    return clips
+
+
+def write_review(dest, report, source, audio, proxies=None, movie=None):
+    if movie is not None:
+        require(
+            movie.stat().st_size <= 96 * 1024 * 1024,
+            "単体試写は96MiBまで。--draft か通常の試写を使ってください。",
+        )
     model = dict(
         plan=source,
+        proxies=proxies or [],
+        movie=base64.b64encode(movie.read_bytes()).decode("ascii") if movie is not None else "",
         report=report,
         wave=waveform(audio, report["frames"]),
         beats=beatgrid(source.get("bpm"), source.get("beat_zero", 0), report["frames"]),

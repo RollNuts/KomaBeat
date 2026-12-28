@@ -19,3 +19,9 @@
 !/docs/muse.md
 !/examples/
 !/examples/*.py
+!/AGENTS.md
+!/review-test.cjs
+!/docs/maintenance.md
+!/docs/location.md
+!/docs/finishing.md
+!/verify.py
