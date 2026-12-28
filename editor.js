@@ -259,7 +259,7 @@
     K.check(new Blob([JSON.stringify(p,null,2)+'\n']).size<=8*1024*1024,'8 MiB以内になるように作品を分けてください。');
     for(const f of originals)pictures.push(await base64(f));
     K.check(step===rev,'編集中の変更を反映してやり直してください。');
-    download('Shotdesk-private.html',K.portable(opening.shell,p,pictures),'text/html;charset=utf-8');
+    download('KomaBeat-private.html',K.portable(opening.shell,p,pictures),'text/html;charset=utf-8');
     dirty=false;
     note('本人用HTMLを保存しました。画像が入っています。開始画だけは別に移し、選び直してください。');
   });
